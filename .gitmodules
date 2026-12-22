@@ -1,3 +1,0 @@
-[submodule "pkcs11-json"]
-	path = subprojects/pkcs11-json
-	url = ../pkcs11-json.git
