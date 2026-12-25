@@ -510,13 +510,3 @@ pkg.generate(libraries: libp11_kit,
              description: 'Library and proxy module for properly loading and sharing PKCS#11 modules.',
              subdirs: 'p11-kit-1',
              variables: p11_kit_pc_variables)
-
-pkcs11_conf_example_conf = configuration_data({
-  'p11_system_config_file': prefix / p11_system_config_file,
-  'p11_user_config': p11_user_config
-})
-pkcs11_conf_example = configure_file(input: 'pkcs11.conf.example.in',
-                                     output: '@BASENAME@',
-                                     configuration: pkcs11_conf_example_conf)
-install_data(pkcs11_conf_example,
-             install_dir: prefix / p11_system_config)
