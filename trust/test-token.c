@@ -462,6 +462,66 @@ test_load_contrived (void)
 }
 
 static void
+test_load_pattern (void)
+{
+	CK_ATTRIBUTE cacert3[] = {
+		{ CKA_CLASS, &certificate, sizeof (certificate) },
+		{ CKA_VALUE, (void *)test_cacert3_ca_der, sizeof (test_cacert3_ca_der) },
+		{ CKA_TRUSTED, &truev, sizeof (truev) },
+		{ CKA_INVALID },
+	};
+
+	CK_ATTRIBUTE verisign[] = {
+		{ CKA_CLASS, &certificate, sizeof (certificate) },
+		{ CKA_VALUE, (void *)verisign_v1_ca, sizeof (verisign_v1_ca) },
+		{ CKA_TRUSTED, &truev, sizeof (truev) },
+		{ CKA_INVALID },
+	};
+
+	p11_token *token;
+	p11_index *index;
+	char *a;
+	char *b;
+	char *path;
+
+	/* Two packages' directories */
+	a = p11_path_build (test.directory, "a", NULL);
+	b = p11_path_build (test.directory, "b", NULL);
+	if (mkdir (a, S_IRWXU) < 0 || mkdir (b, S_IRWXU) < 0)
+		assert_not_reached ();
+	path = p11_path_build (test.directory, "*", "????????.[0-9]", NULL);
+	token = p11_token_new (333, path, "Label", P11_TOKEN_FLAG_NONE);
+	index = p11_token_index (token);
+
+	/* Nothing matches */
+	assert_num_eq (0, p11_token_load (token));
+
+	/* One of two files has the kind of name that is asked for */
+	p11_test_file_write (a, "11111111.0", test_cacert3_ca_der,
+	                     sizeof (test_cacert3_ca_der));
+	p11_test_file_write (a, "verisign.cer", verisign_v1_ca,
+	                     sizeof (verisign_v1_ca));
+	assert_num_eq (1, p11_token_load (token));
+	assert (p11_index_find (index, cacert3, -1) != 0);
+	assert (p11_index_find (index, verisign, -1) == 0);
+
+	/* The other directory has one, and the first one's goes */
+	p11_test_file_write (b, "22222222.1", verisign_v1_ca,
+	                     sizeof (verisign_v1_ca));
+	p11_test_file_delete (a, "11111111.0");
+	assert_num_eq (1, p11_token_load (token));
+	assert (p11_index_find (index, cacert3, -1) == 0);
+	assert (p11_index_find (index, verisign, -1) != 0);
+
+	assert (!p11_token_is_writable (token));
+
+	p11_token_free (token);
+	free (path);
+	free (b);
+	free (a);
+}
+
+static void
 test_reload_changed (void)
 {
 	CK_ATTRIBUTE cacert3[] = {
@@ -839,6 +899,7 @@ main (int argc,
 	p11_test (test_load_unreadable, "/token/load-unreadable");
 	p11_test (test_load_gone, "/token/load-gone");
 	p11_test (test_load_contrived, "/token/load-contrived");
+	p11_test (test_load_pattern, "/token/load-pattern");
 	p11_test (test_reload_changed, "/token/reload-changed");
 	p11_test (test_reload_gone, "/token/reload-gone");
 	p11_test (test_reload_no_origin, "/token/reload-no-origin");

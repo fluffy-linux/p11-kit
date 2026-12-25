@@ -60,6 +60,7 @@
 
 #include <assert.h>
 #include <dirent.h>
+#include <glob.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,12 +79,13 @@ struct _p11_token {
 	p11_builder *builder;     /* Expands objects and applies policy */
 	p11_dict *loaded;         /* stat structs for loaded files, track reloads */
 
-	char *path;               /* Main path to load from */
+	char *path;               /* Main path to load from, maybe a pattern */
 	char *anchors;            /* Path to load anchors from */
 	char *blocklist;          /* Path to load blocklist from */
 	char *label;              /* The token label */
 	CK_SLOT_ID slot;          /* The slot id */
 
+	bool is_pattern;
 	bool checked_path;
 	bool is_writable;
 	bool make_directory;
@@ -192,6 +194,10 @@ loader_load_file (p11_token *token,
 
 	/* If the token is just one path, then assume they are anchors */
 	else if (strcmp (filename, token->path) == 0 && !S_ISDIR (sb->st_mode))
+		flags = P11_PARSE_FLAG_ANCHOR;
+
+	/* And so are the files that a pattern matches */
+	else if (token->is_pattern)
 		flags = P11_PARSE_FLAG_ANCHOR;
 
 	ret = p11_parse_file (token->parser, filename, sb, flags);
@@ -389,6 +395,50 @@ loader_load_path (p11_token *token,
 }
 
 static int
+loader_load_pattern (p11_token *token)
+{
+	p11_dictiter iter;
+	p11_dict *present;
+	char *filename;
+	glob_t found;
+	size_t i;
+	int total = 0;
+	int ret;
+
+	/* All the files we know about */
+	present = p11_dict_new (p11_dict_str_hash, p11_dict_str_equal, NULL, NULL);
+	return_val_if_fail (present != NULL, -1);
+	p11_dict_iterate (token->loaded, &iter);
+	while (p11_dict_next (&iter, (void **)&filename, NULL)) {
+		if (!p11_dict_set (present, filename, filename))
+			return_val_if_reached (-1);
+	}
+
+	if (glob (token->path, 0, NULL, &found) == 0) {
+		for (i = 0; i < found.gl_pathc; i++) {
+			p11_dict_remove (present, found.gl_pathv[i]);
+			ret = loader_load_if_file (token, found.gl_pathv[i]);
+			if (ret >= 0) {
+				if (ret <= INT_MAX - total) {
+					total += ret;
+				} else {
+					p11_debug ("skipping: too many object to add from %s", token->path);
+				}
+			}
+		}
+		globfree (&found);
+	}
+
+	/* All other files that were present, not here now */
+	p11_dict_iterate (present, &iter);
+	while (p11_dict_next (&iter, (void **)&filename, NULL))
+		loader_gone_file (token, filename);
+
+	p11_dict_free (present);
+	return total;
+}
+
+static int
 load_builtin_objects (p11_token *token)
 {
 	CK_OBJECT_CLASS builtin = CKO_NSS_BUILTIN_ROOT_LIST;
@@ -419,6 +469,9 @@ p11_token_load (p11_token *token)
 	int total = 0;
 	bool is_dir;
 	int ret;
+
+	if (token->is_pattern)
+		return loader_load_pattern (token);
 
 	ret = loader_load_path (token, token->path, &is_dir);
 	if (ret >= 0) {
@@ -914,6 +967,9 @@ p11_token_new (CK_SLOT_ID slot,
 	token->path = p11_path_expand (path);
 	return_val_if_fail (token->path != NULL, NULL);
 
+	/* With wildcards it is the files that it matches, and not writable */
+	token->is_pattern = strpbrk (token->path, "*?[") != NULL;
+
 	token->anchors = p11_path_build (token->path, "anchors", NULL);
 	return_val_if_fail (token->anchors != NULL, NULL);
 
@@ -925,7 +981,7 @@ p11_token_new (CK_SLOT_ID slot,
 
 	token->slot = slot;
 
-	if (flags & P11_TOKEN_FLAG_WRITE_PROTECTED) {
+	if (token->is_pattern || (flags & P11_TOKEN_FLAG_WRITE_PROTECTED)) {
 		token->checked_path = true;
 		token->make_directory = false;
 		token->is_writable = false;
